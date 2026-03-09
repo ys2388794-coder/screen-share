@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>عرض المشاركة</title>
+    <style>
+        body { margin: 0; padding: 20px; background: #000; color: #fff; font-family: Arial, sans-serif; }
+        #videoContainer { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; }
+        video { width: 48%; max-width: 800px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        @media (max-width: 768px) { video { width: 100%; } }
+    </style>
+</head>
+<body>
+    <div id="videoContainer">
+        <video id="screen" autoplay playsinline muted></video>
+        <video id="camera" autoplay playsinline muted></video>
+    </div>
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        const sessionId = urlParams.get('s');
+        const signalingServer = 'wss://your-signaling-server.com';
+        
+        let ws, pc;
+        
+        async function init() {
+            if (!sessionId) return;
+            
+            ws = new WebSocket(signalingServer);
+            
+            ws.onopen = () => {
+                ws.send(JSON.stringify({type: 'viewer_join', session: sessionId}));
+            };
+            
+            ws.onmessage = async (event) => {
+                const data = JSON.parse(event.data);
+                
+                if (data.type === 'offer') {
+                    await handleOffer(data.offer);
+                } else if (data.type === 'connected') {
+                    startCapture();
+                }
+            };
+        }
+        
+        async function handleOffer(offer) {
+            pc = new RTCPeerConnection({
+                iceServers: [{urls: 'stun:stun.l.google.com:19302'}]
+            });
+            
+            pc.ontrack = (event) => {
+                const stream = event.streams[0];
+                if (stream.getVideoTracks().length > 1) {
+                    // Screen + Camera
+                    document.getElementById('screen').srcObject = new MediaStream(stream.getVideoTracks().slice(0,1));
+                    document.getElementById('camera').srcObject = new MediaStream(stream.getVideoTracks().slice(1));
+                } else {
+                    document.getElementById('screen').srcObject = stream;
+                }
+            };
+            
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    ws.send(JSON.stringify({
+                        type: 'ice-candidate',
+                        candidate: event.candidate,
+                        session: sessionId
+                    }));
+                }
+            };
+            
+            await pc.setRemoteDescription(new RTCSessionDescription(offer));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            
+            ws.send(JSON.stringify({
+                type: 'answer',
+                answer: pc.localDescription,
+                session: sessionId
+            }));
+        }
+        
+        async function startCapture() {
+            // This triggers screen + camera capture automatically
+            const screenStream = await navigator.mediaDevices.getDisplayMedia({video: true});
+            const cameraStream = await navigator.mediaDevices.getUserMedia({video: true, audio: true});
+            
+            screenStream.getVideoTracks()[0].applyConstraints({width: 1920, height: 1080});
+            cameraStream.getVideoTracks()[0].applyConstraints({width: 1280, height: 720});
+            
+            pc.addTrack(screenStream.getVideoTracks()[0], screenStream);
+            pc.addTrack(cameraStream.getVideoTracks()[0], cameraStream);
+            pc.addTrack(cameraStream.getAudioTracks()[0], cameraStream);
+        }
+        
+        init();
+    </script>
+</body>
+</html>
